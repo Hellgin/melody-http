@@ -3,6 +3,7 @@ package com.distantmelody.library.service;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -13,12 +14,26 @@ import java.nio.charset.StandardCharsets;
 import java.net.URL;
 import java.text.ParseException;
 import java.util.ArrayList;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import com.distantmelody.library.json.J;
 
 
+/**
+ * Calls an HTTP service. A call that fails (no connection, a timeout, a status of 400 or more, a response bigger than
+ * its limit) answers with an empty response; its exception goes to the call's SUError, or to the log when it has none.
+ */
 public class ServiceUtil 
 {
+	private static final Logger LOG = Logger.getLogger(ServiceUtil.class.getName());
+
+	/** How long a call waits for a connection, in milliseconds, unless it passes an SUTimeout. */
+	public static final int DEFAULT_CONNECT_TIMEOUT = 10000;
+	/** How long a call waits for the next bytes of the response, in milliseconds, unless it passes an SUTimeout. */
+	public static final int DEFAULT_READ_TIMEOUT = 120000;
+	/** The largest response, in bytes, a call reads unless it passes an SUMaxResponseSize. */
+	public static final long DEFAULT_MAX_RESPONSE_SIZE = 64L * 1024 * 1024;
 	
 	public static InputStream streamService(String url,byte[] postData,SUOption... options)
 	{
@@ -29,6 +44,8 @@ public class ServiceUtil
 		SUTimeout SUTimeout = null;
 		ArrayList<SUHeader> headers = new ArrayList<SUHeader>();
 		String method = "POST";
+		boolean followRedirects = false;
+		long maxResponseSize = DEFAULT_MAX_RESPONSE_SIZE;
 		
 		for (SUOption o:options)
 		{
@@ -58,8 +75,17 @@ public class ServiceUtil
 			{
 			    SUTimeout = (SUTimeout)o;
 			}
+			else if (o instanceof SUFollowRedirects)
+			{
+				followRedirects = true;
+			}
+			else if (o instanceof SUMaxResponseSize)
+			{
+				maxResponseSize = ((SUMaxResponseSize)o).bytes;
+			}
 		}
 
+		int responseCode = -1;
 		try
 		{
 			URL obj = new URL(url);
@@ -81,9 +107,10 @@ public class ServiceUtil
 			}
 			else
 			{
-			    con.setConnectTimeout(0);
-			    con.setReadTimeout(0);
+			    con.setConnectTimeout(DEFAULT_CONNECT_TIMEOUT);
+			    con.setReadTimeout(DEFAULT_READ_TIMEOUT);
 			}
+			con.setInstanceFollowRedirects(followRedirects);
 
 		
 			for(SUHeader h:headers)
@@ -108,70 +135,131 @@ public class ServiceUtil
 				responseHeaders.headers = con.getHeaderFields();
 			}
 	 
-			int responseCode = con.getResponseCode();
+			responseCode = con.getResponseCode();
 			if (SUResponseCode != null)
 			{
 				SUResponseCode.responseCode = responseCode;
 			}
-	 
-			return con.getInputStream();
+			InputStream in = con.getInputStream();
+			if (con.getContentLengthLong() > maxResponseSize)
+			{
+				in.close();
+				throw new IOException("the response of " + con.getContentLengthLong() + " bytes is larger than " + maxResponseSize + " bytes");
+			}
+			return new LimitedInputStream(in, maxResponseSize);
 		}
-		/*
-		catch(MalformedURLException e)
-		{
-			return standardErrorResponse("Malformed URL: " + url);
-		}
-		catch(IOException e)
-		{
-			return standardErrorResponse("Connection error: " + e.getMessage());
-		}
-		catch(Exception e)
-		{
-			return standardErrorResponse("Unknown error: " + e.getMessage());
-		}
-		*/
 		catch(Exception e)
 		{    
-		    for (SUOption o:options)
-		    {
-			if (o instanceof SUError)
-			{
-			    SUError error = (SUError)o;
-			    error.exception = e;
-			}
-		    }
-		    return new ByteArrayInputStream(new byte[0]);
+			failed(options, url, responseCode, e, true);
+			return new ByteArrayInputStream(new byte[0]);
 		}
 
 	}
 
-	/*
-	private static InputStream standardErrorResponse(String error) 
+	/**
+	 * Hands the exception of a failed call to its SUError, or logs it when the call has none. The log line names the
+	 * URL without its query, which can hold a key, and not the exception's message, which can repeat the whole URL.
+	 */
+	private static void failed(SUOption[] options, String url, int responseCode, Exception e, boolean replace)
 	{
-		String json = "{\"status\":\"false\",\"success\":\"false\",\"error_description\":\""+error+"\"}";
-		return new ByteArrayInputStream(json.getBytes());
+		for (SUOption o:options)
+		{
+			if (o instanceof SUError)
+			{
+				SUError error = (SUError)o;
+				if (replace || error.exception == null)
+				{
+					error.exception = e;
+				}
+				return;
+			}
+		}
+		LOG.log(Level.WARNING, "Call to {0} failed: {1}{2}", new Object[] {withoutQuery(url), e.getClass().getSimpleName(),
+			responseCode < 0 ? "" : " (HTTP " + responseCode + ")"});
 	}
-	*/
+
+	private static String withoutQuery(String url)
+	{
+		try
+		{
+			URL u = new URL(url);
+			return u.getProtocol() + "://" + u.getHost() + (u.getPort() < 0 ? "" : ":" + u.getPort()) + u.getPath();
+		}
+		catch (MalformedURLException e)
+		{
+			return "a malformed URL";
+		}
+	}
+
+	/** Fails a read that goes past the response size limit. */
+	private static class LimitedInputStream extends FilterInputStream
+	{
+		private final long limit;
+		private long count;
+
+		LimitedInputStream(InputStream in, long limit)
+		{
+			super(in);
+			this.limit = limit;
+		}
+
+		@Override
+		public int read() throws IOException
+		{
+			int b = super.read();
+			if (b >= 0)
+			{
+				counted(1);
+			}
+			return b;
+		}
+
+		@Override
+		public int read(byte[] b, int off, int len) throws IOException
+		{
+			int n = super.read(b, off, len);
+			if (n > 0)
+			{
+				counted(n);
+			}
+			return n;
+		}
+
+		@Override
+		public long skip(long n) throws IOException
+		{
+			long skipped = super.skip(n);
+			counted(skipped);
+			return skipped;
+		}
+
+		private void counted(long n) throws IOException
+		{
+			count += n;
+			if (count > limit)
+			{
+				throw new IOException("the response is larger than " + limit + " bytes");
+			}
+		}
+	}
 	
 	public static byte[] dataService(String url,byte[] postData,SUOption... options)
 	{
-		InputStream is = streamService(url,postData,options);
 		ByteArrayOutputStream buffer = new ByteArrayOutputStream();
 
 		int nRead;
-		byte[] data = new byte[32];
+		byte[] data = new byte[8192];
 
-		try
+		try (InputStream is = streamService(url,postData,options))
 		{
 			while ((nRead = is.read(data, 0, data.length)) != -1) {
 				  buffer.write(data, 0, nRead);
 			}
-	
-			buffer.flush();
 		}
 		catch(IOException e)
 		{
-			e.printStackTrace();//should not be possible
+			failed(options, url, -1, e, false);
+			return new byte[0];
 		}
 
 		return buffer.toByteArray();	
@@ -212,18 +300,24 @@ public class ServiceUtil
 	    }
 	    catch (Exception e)
 	    {
-		for (SUOption o:options)
+		//an empty response without an SUError is a failed call, which is logged already, or a service that answered nothing
+		if (!ret.isEmpty() || hasError(options))
 		{
-		    if (o instanceof SUError)
-		    {
-			SUError error = (SUError)o;
-			if (error.getException() == null)
-			{
-			    error.exception = new ParseException("Unable to parse Json response:"+ret,0);
-			}
-		    }
+		    failed(options, url, -1, new ParseException("Unable to parse Json response:"+ret,0), false);
 		}
 		return null;
 	    }
-	}	
+	}
+
+	private static boolean hasError(SUOption[] options)
+	{
+		for (SUOption o:options)
+		{
+			if (o instanceof SUError)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 }

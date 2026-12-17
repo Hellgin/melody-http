@@ -1,14 +1,24 @@
 # melody-http
 
-HTTP helper in `com.distantmelody.library.service`. `ServiceUtil` and the `SU*` types (`SUError`, `SUHeader`, `SUMethod`, `SUOption`, `SUProxy`, `SUResponseCode`, `SUResponseHeaders`, `SUTimeout`) travel together. The only library dependency is `com.distantmelody:melody-json`.
+HTTP helper in `com.distantmelody.library.service`. `ServiceUtil` and the `SU*` types (`SUError`, `SUFollowRedirects`, `SUHeader`, `SUMaxResponseSize`, `SUMethod`, `SUOption`, `SUProxy`, `SUResponseCode`, `SUResponseHeaders`, `SUTimeout`) travel together. The only library dependency is `com.distantmelody:melody-json`.
 
 ```xml
 <dependency>
   <groupId>com.distantmelody</groupId>
   <artifactId>melody-http</artifactId>
-  <version>1.0.2</version>
+  <version>1.0.3</version>
 </dependency>
 ```
+
+Since 1.0.3 a call has limits unless it sets its own:
+
+- It waits 10 seconds for a connection and 120 seconds for the next bytes of the response (`ServiceUtil.DEFAULT_CONNECT_TIMEOUT` and `DEFAULT_READ_TIMEOUT`). `SUTimeout` sets other values; `SUTimeout(0)` waits without a limit, as every call did before.
+- It reads at most 64 MB (`DEFAULT_MAX_RESPONSE_SIZE`). `SUMaxResponseSize` sets another limit.
+- It does not follow redirects: the answer is the redirect itself, with its status in `SUResponseCode`. `SUFollowRedirects` follows them to the same protocol.
+
+A call that fails answers with an empty response, as before. Its exception goes to the call's `SUError`; without one it
+is logged through `java.util.logging` (the URL without its query, the exception type and the HTTP status), where before
+it was dropped.
 
 `melody-json` is a compile dependency, so a project that depends on `melody-http` can import `com.distantmelody.library.json.J` without declaring `melody-json` itself.
 
