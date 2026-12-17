@@ -41,7 +41,17 @@ class ServiceUtilTest
 			e.getResponseHeaders().add("Location", base + "/target");
 			reply(e, 302, "moved");
 		});
-		server.createContext("/error", e -> reply(e, 500, "broken"));
+		server.createContext("/status/", e -> {
+			String path = e.getRequestURI().getPath();
+			int status = Integer.parseInt(path.substring(path.lastIndexOf('/') + 1));
+			reply(e, status, "body of " + status);
+		});
+		server.createContext("/json-error", e -> reply(e, 400, "{\"error\":\"bad id\"}"));
+		server.createContext("/empty-error", e -> {
+			e.sendResponseHeaders(404, -1);
+			e.close();
+		});
+		server.createContext("/big-error", e -> reply(e, 500, "x".repeat(2000)));
 		server.createContext("/big", e -> reply(e, 200, "x".repeat(2000)));
 		server.createContext("/big-chunked", e -> {
 			e.sendResponseHeaders(200, 0);
@@ -107,11 +117,40 @@ class ServiceUtilTest
 	}
 
 	@Test
-	void anErrorStatusAnswersEmptyAndGoesToTheError()
+	void everyStatusAnswersWithItsBody()
+	{
+		for (int status : new int[] {200, 201, 202, 203, 300, 301, 302, 303, 307, 308, 400, 401, 403, 404, 409, 422, 429, 500, 502, 503})
+		{
+			SUResponseCode code = new SUResponseCode();
+			SUError error = new SUError();
+			assertEquals("body of " + status, ServiceUtil.stringService(base + "/status/" + status, null, new SUMethod("GET"), code, error));
+			assertEquals(status, code.getResponseCode());
+			assertNull(error.getException(), "status " + status);
+		}
+
+		SUResponseCode jsonCode = new SUResponseCode();
+		SUError jsonError = new SUError();
+		assertEquals("bad id", ServiceUtil.JService(base + "/json-error", null, jsonCode, jsonError).getString("error"));
+		assertEquals(400, jsonCode.getResponseCode());
+		assertNull(jsonError.getException());
+	}
+
+	@Test
+	void anErrorStatusWithoutABodyAnswersEmpty()
 	{
 		SUResponseCode code = new SUResponseCode();
 		SUError error = new SUError();
-		assertEquals("", ServiceUtil.stringService(base + "/error", null, code, error));
+		assertEquals("", ServiceUtil.stringService(base + "/empty-error", null, new SUMethod("GET"), code, error));
+		assertEquals(404, code.getResponseCode());
+		assertNull(error.getException());
+	}
+
+	@Test
+	void anErrorBodyOverTheLimitFails()
+	{
+		SUResponseCode code = new SUResponseCode();
+		SUError error = new SUError();
+		assertEquals("", ServiceUtil.stringService(base + "/big-error", null, new SUMaxResponseSize(1000), code, error));
 		assertEquals(500, code.getResponseCode());
 		assertInstanceOf(IOException.class, error.getException());
 	}
@@ -166,7 +205,7 @@ class ServiceUtilTest
 		log.addHandler(handler);
 		try
 		{
-			assertNull(ServiceUtil.JService(base + "/error?key=secret", null));
+			assertEquals("", ServiceUtil.stringService(base + "/big-error?key=secret", null, new SUMaxResponseSize(1000)));
 		}
 		finally
 		{
@@ -174,7 +213,7 @@ class ServiceUtilTest
 		}
 		assertEquals(1, records.size());
 		String line = MessageFormat.format(records.get(0).getMessage(), records.get(0).getParameters());
-		assertTrue(line.contains(base + "/error"));
+		assertTrue(line.contains(base + "/big-error"));
 		assertTrue(line.contains("HTTP 500"));
 		assertFalse(line.contains("secret"));
 	}

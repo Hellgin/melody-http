@@ -21,8 +21,9 @@ import com.distantmelody.library.json.J;
 
 
 /**
- * Calls an HTTP service. A call that fails (no connection, a timeout, a status of 400 or more, a response bigger than
- * its limit) answers with an empty response; its exception goes to the call's SUError, or to the log when it has none.
+ * Calls an HTTP service. The call answers with the body the service sent, whatever the status; SUResponseCode has the
+ * status. A call that fails (no connection, a timeout, a response bigger than its limit) answers with an empty
+ * response; its exception goes to the call's SUError, or to the log when it has none.
  */
 public class ServiceUtil 
 {
@@ -140,7 +141,12 @@ public class ServiceUtil
 			{
 				SUResponseCode.responseCode = responseCode;
 			}
-			InputStream in = con.getInputStream();
+			//HttpURLConnection keeps the body of a status of 400 or more in the error stream; getInputStream throws for it
+			InputStream in = responseCode >= 400 ? con.getErrorStream() : con.getInputStream();
+			if (in == null)
+			{
+				return new ByteArrayInputStream(new byte[0]);
+			}
 			if (con.getContentLengthLong() > maxResponseSize)
 			{
 				in.close();

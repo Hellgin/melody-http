@@ -6,9 +6,11 @@ HTTP helper in `com.distantmelody.library.service`. `ServiceUtil` and the `SU*` 
 <dependency>
   <groupId>com.distantmelody</groupId>
   <artifactId>melody-http</artifactId>
-  <version>1.0.3</version>
+  <version>1.0.4</version>
 </dependency>
 ```
+
+Since 1.0.4 a call answers with the body the service sent, whatever the status, and `SUResponseCode` has the status. A status of 400 or more is no longer a failure: nothing goes to `SUError` or the log. Before, it answered with an empty response and the exception for the status.
 
 Since 1.0.3 a call has limits unless it sets its own:
 
@@ -16,7 +18,7 @@ Since 1.0.3 a call has limits unless it sets its own:
 - It reads at most 64 MB (`DEFAULT_MAX_RESPONSE_SIZE`). `SUMaxResponseSize` sets another limit.
 - It does not follow redirects: the answer is the redirect itself, with its status in `SUResponseCode`. `SUFollowRedirects` follows them to the same protocol.
 
-A call that fails answers with an empty response, as before. Its exception goes to the call's `SUError`; without one it
+A call that fails (no connection, a timeout, a response over its limit) answers with an empty response, as before. Its exception goes to the call's `SUError`; without one it
 is logged through `java.util.logging` (the URL without its query, the exception type and the HTTP status), where before
 it was dropped.
 
